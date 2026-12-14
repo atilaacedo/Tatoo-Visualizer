@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -19,6 +20,8 @@ import {
 import { SKIN_TONES, useTattooStore } from '../store/useTattooStore';
 import { processTattooImage, readFileAsDataUrl } from '../utils/imageProcessor';
 import { SAMPLE_TATTOOS, type SampleTattoo } from '../utils/sampleTattoos';
+import { computeOverlapMap } from '../utils/tattooProjection';
+import { DRAG_LAYER_MIME, DRAG_SAMPLE_MIME } from './Canvas3D';
 
 const NUDGE_STEP = 0.015;
 
@@ -51,6 +54,8 @@ export function Sidebar() {
   const reprocessJobRef = useRef(0);
 
   const selectedTattoo = tattoos.find((item) => item.id === selectedId) ?? null;
+  const overlapMap = useMemo(() => computeOverlapMap(tattoos), [tattoos]);
+  const selectedOverlaps = selectedTattoo ? (overlapMap[selectedTattoo.id] ?? []) : [];
 
   const activeRemoveLightBg = selectedTattoo ? selectedTattoo.removeLightBg : uploadRemoveLightBg;
   const activeThreshold = selectedTattoo ? selectedTattoo.threshold : uploadThreshold;
@@ -339,21 +344,27 @@ export function Sidebar() {
                 <Sparkles className="h-3 w-3 text-sky-400" />
                 <span>Artes Padrão para Teste</span>
               </span>
-              <span className="text-[10px] text-zinc-500">1 clique aplica</span>
+              <span className="text-[10px] text-zinc-500">Clique ou arraste</span>
             </div>
             <div className="grid grid-cols-3 gap-2">
               {SAMPLE_TATTOOS.map((sample) => (
                 <button
                   key={sample.id}
                   type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(DRAG_SAMPLE_MIME, sample.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
                   onClick={() => void handleSampleClick(sample)}
-                  title={`Aplicar ${sample.name}`}
-                  className="group flex flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1.5 transition hover:border-sky-400/70 hover:bg-zinc-900"
+                  title={`Clique ou arraste "${sample.name}" para o corpo 3D`}
+                  className="group flex cursor-grab flex-col items-center gap-1 rounded-xl border border-zinc-800 bg-zinc-900/70 p-1.5 transition hover:border-sky-400/70 hover:bg-zinc-900 active:cursor-grabbing"
                 >
                   <div className="flex h-14 w-full items-center justify-center overflow-hidden rounded-lg bg-white p-1">
                     <img
                       src={sample.svg}
                       alt={sample.name}
+                      draggable={false}
                       className="h-full w-full object-contain transition duration-150 group-hover:scale-105"
                     />
                   </div>
@@ -446,6 +457,16 @@ export function Sidebar() {
             </div>
 
             <div className="space-y-3.5 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-3">
+              {selectedOverlaps.length > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/60 px-2.5 py-2 text-[11px] text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    Sobrepõe{' '}
+                    <strong>{selectedOverlaps.map((o) => o.tattooName).join(', ')}</strong>.
+                  </span>
+                </div>
+              )}
+
               {/* Surface Fine Position */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
@@ -585,33 +606,57 @@ export function Sidebar() {
                 const isSelected = layer.id === selectedId;
                 const isTop = displayIdx === 0;
                 const isBottom = displayIdx === orderedLayers.length - 1;
+                const layerOverlaps = overlapMap[layer.id] ?? [];
 
                 return (
                   <li
                     key={layer.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(DRAG_LAYER_MIME, layer.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
                     onClick={() => selectTattoo(layer.id)}
+                    title="Clique para selecionar ou arraste sobre o corpo 3D para reposicionar"
                     className={`flex cursor-pointer items-center gap-2.5 rounded-xl border p-2 transition ${
                       isSelected
-                        ? 'border-sky-400/70 bg-sky-500/10'
-                        : 'border-zinc-800/80 bg-zinc-900/40 hover:border-zinc-700 hover:bg-zinc-900/80'
+                        ? layerOverlaps.length > 0
+                          ? 'border-amber-400/80 bg-amber-500/10'
+                          : 'border-sky-400/70 bg-sky-500/10'
+                        : layerOverlaps.length > 0
+                          ? 'border-amber-500/40 bg-amber-950/20 hover:border-amber-400/60'
+                          : 'border-zinc-800/80 bg-zinc-900/40 hover:border-zinc-700 hover:bg-zinc-900/80'
                     }`}
                   >
                     <div className="checkerboard-bg flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-zinc-700/80">
                       <img
                         src={layer.processedUrl}
                         alt={layer.name}
+                        draggable={false}
                         className="h-full w-full object-contain p-0.5"
                       />
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium text-zinc-100">{layer.name}</p>
+                      <div className="flex items-center gap-1">
+                        <p className="truncate text-xs font-medium text-zinc-100">{layer.name}</p>
+                        {layerOverlaps.length > 0 && (
+                          <span
+                            title={`Sobrepõe: ${layerOverlaps.map((o) => o.tattooName).join(', ')}`}
+                            className="shrink-0 text-amber-400"
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                          </span>
+                        )}
+                      </div>
                       <p className="text-[10px] text-zinc-400">
-                        {layer.placed
-                          ? `${Math.round(layer.scale * 100)} cm · ${Math.round(
-                              layer.opacity * 100
-                            )}%`
-                          : 'Clique no corpo 3D'}
+                        {layerOverlaps.length > 0
+                          ? `Sobrepõe ${layerOverlaps[0].tattooName}`
+                          : layer.placed
+                            ? `${Math.round(layer.scale * 100)} cm · ${Math.round(
+                                layer.opacity * 100
+                              )}%`
+                            : 'Clique no corpo 3D'}
                       </p>
                     </div>
 

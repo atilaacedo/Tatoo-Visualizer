@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
-import { DecalGeometry } from 'three-stdlib';
 import type { TattooLayer } from '../store/useTattooStore';
+import { createOptimizedDecalGeometry } from '../utils/tattooProjection';
 
 interface TattooDecalProps {
   tattoo: TattooLayer;
   targetMesh: THREE.Mesh | null;
   layerIndex: number;
   isSelected: boolean;
+  hasOverlap: boolean;
 }
 
 export function TattooDecal({
@@ -15,6 +16,7 @@ export function TattooDecal({
   targetMesh,
   layerIndex,
   isSelected,
+  hasOverlap,
 }: TattooDecalProps) {
   const [texture, setTexture] = useState<THREE.Texture | null>(null);
 
@@ -65,39 +67,19 @@ export function TattooDecal({
       };
     }
 
-    targetMesh.updateMatrixWorld(true);
-
-    const position = new THREE.Vector3(posX, posY, posZ);
-    const normal = new THREE.Vector3(normX, normY, normZ);
-    if (normal.lengthSq() < 1e-6) {
-      normal.set(0, 0, 1);
-    } else {
-      normal.normalize();
-    }
-
-    const projector = new THREE.Object3D();
-    projector.position.copy(position);
-    if (Math.abs(normal.y) > 0.99) {
-      projector.up.set(0, 0, 1);
-    } else {
-      projector.up.set(0, 1, 0);
-    }
-    projector.lookAt(position.clone().add(normal));
-    projector.rotateZ(THREE.MathUtils.degToRad(tattoo.rotation));
-
-    const orientation = projector.rotation.clone();
-    const aspect = tattoo.aspectRatio > 0 ? tattoo.aspectRatio : 1;
-    const width = aspect >= 1 ? tattoo.scale : tattoo.scale * aspect;
-    const height = aspect >= 1 ? tattoo.scale / aspect : tattoo.scale;
-    const depth = Math.max(0.12, Math.min(0.42, Math.max(width, height) * 0.72));
-    const size = new THREE.Vector3(width, height, depth);
-
-    const geometry = new DecalGeometry(targetMesh, position, orientation, size);
+    const { geometry, frame } = createOptimizedDecalGeometry(
+      targetMesh,
+      [posX, posY, posZ],
+      [normX, normY, normZ],
+      tattoo.scale,
+      tattoo.rotation,
+      tattoo.aspectRatio
+    );
 
     return {
       decalGeometry: geometry,
-      reticlePosition: position.clone().addScaledVector(normal, 0.004),
-      reticleQuaternion: projector.quaternion.clone(),
+      reticlePosition: frame.position.clone().addScaledVector(frame.normal, 0.0045),
+      reticleQuaternion: frame.quaternion.clone(),
     };
   }, [
     targetMesh,
@@ -125,7 +107,13 @@ export function TattooDecal({
     return null;
   }
 
+  const posAttr = decalGeometry.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) {
+    return null;
+  }
+
   const offset = -4 - layerIndex * 2;
+  const reticleColor = hasOverlap ? '#f59e0b' : '#38bdf8';
 
   return (
     <group>
@@ -149,18 +137,18 @@ export function TattooDecal({
         />
       </mesh>
 
-      {isSelected && reticlePosition && reticleQuaternion && (
+      {(isSelected || hasOverlap) && reticlePosition && reticleQuaternion && (
         <mesh
           position={reticlePosition}
           quaternion={reticleQuaternion}
           renderOrder={100}
           raycast={() => null}
         >
-          <ringGeometry args={[0.011, 0.015, 32]} />
+          <ringGeometry args={[isSelected ? 0.011 : 0.008, isSelected ? 0.0155 : 0.011, 32]} />
           <meshBasicMaterial
-            color="#38bdf8"
+            color={reticleColor}
             transparent
-            opacity={0.85}
+            opacity={isSelected ? 0.9 : 0.65}
             depthTest={false}
             side={THREE.DoubleSide}
             toneMapped={false}
