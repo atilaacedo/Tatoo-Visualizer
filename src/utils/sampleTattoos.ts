@@ -1,4 +1,4 @@
-import type { Vec3Tuple } from '../store/useTattooStore';
+import type { InkMode, ProjectionMode, Vec3Tuple } from '../store/useTattooStore';
 
 export interface SampleTattoo {
   id: string;
@@ -8,6 +8,8 @@ export interface SampleTattoo {
   defaultScale: number;
   defaultPosition: Vec3Tuple;
   defaultNormal: Vec3Tuple;
+  defaultProjection?: ProjectionMode;
+  defaultInkMode?: InkMode;
 }
 
 function svgToDataUrl(svg: string): string {
@@ -217,6 +219,54 @@ const MANDALA_SVG = `
 </svg>
 `;
 
+const BAND_SVG = `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 200" width="640" height="200">
+  <rect width="640" height="200" fill="#ffffff"/>
+  <g stroke="#111111" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="12" y1="36" x2="628" y2="36" stroke-width="6"/>
+    <line x1="12" y1="50" x2="628" y2="50" stroke-width="2.5"/>
+    <line x1="12" y1="150" x2="628" y2="150" stroke-width="2.5"/>
+    <line x1="12" y1="164" x2="628" y2="164" stroke-width="6"/>
+    <path d="M20,100 L60,64 L100,100 L60,136 Z M100,100 L140,64 L180,100 L140,136 Z M180,100 L220,64 L260,100 L220,136 Z M260,100 L300,64 L340,100 L300,136 Z M340,100 L380,64 L420,100 L380,136 Z M420,100 L460,64 L500,100 L460,136 Z M500,100 L540,64 L580,100 L540,136 Z M580,100 L620,64" stroke-width="5"/>
+    <g fill="#111111" stroke="none">
+      <polygon points="60,84 76,100 60,116 44,100"/>
+      <polygon points="140,84 156,100 140,116 124,100"/>
+      <polygon points="220,84 236,100 220,116 204,100"/>
+      <polygon points="300,84 316,100 300,116 284,100"/>
+      <polygon points="380,84 396,100 380,116 364,100"/>
+      <polygon points="460,84 476,100 460,116 444,100"/>
+      <polygon points="540,84 556,100 540,116 524,100"/>
+      <circle cx="100" cy="68" r="4.5"/><circle cx="180" cy="68" r="4.5"/><circle cx="260" cy="68" r="4.5"/><circle cx="340" cy="68" r="4.5"/><circle cx="420" cy="68" r="4.5"/><circle cx="500" cy="68" r="4.5"/>
+      <circle cx="100" cy="132" r="4.5"/><circle cx="180" cy="132" r="4.5"/><circle cx="260" cy="132" r="4.5"/><circle cx="340" cy="132" r="4.5"/><circle cx="420" cy="132" r="4.5"/><circle cx="500" cy="132" r="4.5"/>
+    </g>
+  </g>
+</svg>
+`;
+
+const OLDSCHOOL_ROSE_SVG = `
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 420" width="400" height="420">
+  <rect width="400" height="420" fill="#ffffff"/>
+  <g stroke="#141414" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Leaves -->
+    <path d="M160,260 C98,274 58,244 48,200 C92,190 138,212 160,260 Z" fill="#1e7a48"/>
+    <path d="M240,260 C302,274 342,244 352,200 C308,190 262,212 240,260 Z" fill="#1e7a48"/>
+    <path d="M200,295 C234,344 228,378 200,398 C172,378 166,344 200,295 Z" fill="#1e7a48"/>
+    <!-- Outer Petals -->
+    <path d="M200,56 C258,56 304,96 306,154 C308,214 264,268 200,276 C136,268 92,214 94,154 C96,96 142,56 200,56 Z" fill="#c81e2b"/>
+    <path d="M126,120 C148,88 180,82 200,98 C220,82 252,88 274,120 C288,158 272,208 232,226 C206,238 194,238 168,226 C128,208 112,158 126,120 Z" fill="#e12d39"/>
+    <!-- Inner Spiral Petals -->
+    <path d="M156,144 C172,116 228,116 244,144 C254,174 232,206 200,208 C168,206 146,174 156,144 Z" fill="#a61420"/>
+    <path d="M180,152 C192,136 218,142 220,162 C222,180 198,192 184,180 C172,170 174,158 180,152 Z" fill="#f59e0b"/>
+    <!-- White Traditional Highlights -->
+    <path d="M126,162 C132,188 152,206 174,214" stroke="#ffffff" stroke-width="5" fill="none"/>
+    <path d="M266,130 C274,150 272,174 256,196" stroke="#ffffff" stroke-width="5" fill="none"/>
+    <!-- Banner Ribbon -->
+    <path d="M84,306 L316,306 L298,334 L316,362 L84,362 L102,334 Z" fill="#f8d477"/>
+    <path d="M124,334 L276,334" stroke="#141414" stroke-width="4"/>
+  </g>
+</svg>
+`;
+
 export const SAMPLE_TATTOOS: SampleTattoo[] = [
   {
     id: 'moth',
@@ -235,6 +285,26 @@ export const SAMPLE_TATTOOS: SampleTattoo[] = [
     defaultScale: 0.19,
     defaultPosition: [0.32, 0.08, 0.035],
     defaultNormal: [0.0739, 0.0956, 0.9927],
+  },
+  {
+    id: 'oldschool',
+    name: 'Rosa Old School',
+    shortName: 'Old School',
+    svg: svgToDataUrl(OLDSCHOOL_ROSE_SVG),
+    defaultScale: 0.18,
+    defaultPosition: [0.22, 0.36, 0.045],
+    defaultNormal: [0.35, 0.05, 0.935],
+    defaultInkMode: 'color',
+  },
+  {
+    id: 'band',
+    name: 'Bracelete 360°',
+    shortName: 'Bracelete',
+    svg: svgToDataUrl(BAND_SVG),
+    defaultScale: 0.24,
+    defaultPosition: [-0.31, 0.09, 0.032],
+    defaultNormal: [-0.15, 0.05, 0.985],
+    defaultProjection: 'cylindrical',
   },
   {
     id: 'serpent',

@@ -16,7 +16,25 @@
 }
 
 input[type="range"] {
-  accent-color: #f4f4f5;
+  accent-color: #38bdf8;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
 }
 
 .checkerboard-bg {

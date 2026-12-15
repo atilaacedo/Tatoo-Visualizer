@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DecalGeometry } from 'three-stdlib';
-import type { TattooLayer, Vec3Tuple } from '../store/useTattooStore';
+import type { ProjectionMode, TattooLayer, Vec3Tuple } from '../store/useTattooStore';
 
 export interface SurfaceFrame {
   position: THREE.Vector3;
@@ -27,7 +27,6 @@ export function computeDecalDimensions(scale: number, aspectRatio: number): Deca
   const width = aspect >= 1 ? scale : scale * aspect;
   const height = aspect >= 1 ? scale / aspect : scale;
   const maxSpan = Math.max(width, height);
-  // Adaptive projection depth: deep enough for limb curvature without bleeding through thin limbs
   const depth = Math.max(0.08, Math.min(0.24, maxSpan * 0.55));
   return { width, height, depth };
 }
@@ -64,10 +63,6 @@ export function computeSurfaceFrame(
   return { position, normal, right, up, orientation, quaternion };
 }
 
-/**
- * Computes an interpolated smooth surface normal in world space using barycentric
- * coordinates on the intersected triangle, eliminating flat-facet jitter on curved skin.
- */
 export function computeSmoothHitNormal(
   mesh: THREE.Mesh,
   face: THREE.Face,
@@ -112,13 +107,86 @@ export function computeSmoothHitNormal(
   return smoothLocal.applyMatrix3(normalMatrix).normalize();
 }
 
+interface ClippedVertex {
+  pos: THREE.Vector3;
+  norm: THREE.Vector3;
+  u: number;
+  v: number;
+}
+
+function clipPolyHalfSpace(
+  poly: ClippedVertex[],
+  evalFn: (vert: ClippedVertex) => number
+): ClippedVertex[] {
+  if (poly.length === 0) return [];
+  const out: ClippedVertex[] = [];
+
+  for (let i = 0; i < poly.length; i++) {
+    const curr = poly[i];
+    const prev = poly[(i + poly.length - 1) % poly.length];
+    const dCurr = evalFn(curr);
+    const dPrev = evalFn(prev);
+    const currIn = dCurr >= 0;
+    const prevIn = dPrev >= 0;
+
+    if (currIn !== prevIn) {
+      const denom = dPrev - dCurr;
+      const t = Math.abs(denom) > 1e-8 ? dPrev / denom : 0.5;
+      out.push({
+        pos: prev.pos.clone().lerp(curr.pos, t),
+        norm: prev.norm.clone().lerp(curr.norm, t).normalize(),
+        u: prev.u + (curr.u - prev.u) * t,
+        v: prev.v + (curr.v - prev.v) * t,
+      });
+    }
+    if (currIn) {
+      out.push(curr);
+    }
+  }
+
+  return out;
+}
+
+function clipTriangleToUnitUV(tri: [ClippedVertex, ClippedVertex, ClippedVertex]): ClippedVertex[] {
+  let poly: ClippedVertex[] = [tri[0], tri[1], tri[2]];
+  poly = clipPolyHalfSpace(poly, (p) => p.u);
+  poly = clipPolyHalfSpace(poly, (p) => 1 - p.u);
+  poly = clipPolyHalfSpace(poly, (p) => p.v);
+  poly = clipPolyHalfSpace(poly, (p) => 1 - p.v);
+  return poly;
+}
+
 /**
- * Spatial pre-filter + backface/grazing-angle culling before and after DecalGeometry:
- * 1. Extracts only triangles near the decal bounding sphere whose face normal faces the projector.
- * 2. Prevents thin-limb bleed-through (forearms, wrists, neck) and edge smearing.
- * 3. Speeds up DecalGeometry updates by ~15x for smooth real-time manipulation.
+ * Estimates local limb centerline radius by shooting an internal ray from the hit
+ * point inward along -normal to find the opposite skin wall of the arm/leg/torso.
  */
-export function createOptimizedDecalGeometry(
+function estimateLimbRadius(
+  targetMesh: THREE.Mesh,
+  position: THREE.Vector3,
+  normal: THREE.Vector3
+): number {
+  const prevSide = (targetMesh.material as THREE.Material | undefined)?.side;
+  const mat = targetMesh.material as THREE.Material | undefined;
+  if (mat) mat.side = THREE.DoubleSide;
+
+  const origin = position.clone().addScaledVector(normal, -0.012);
+  const raycaster = new THREE.Raycaster(origin, normal.clone().negate(), 0.008, 0.42);
+  const hits = raycaster.intersectObject(targetMesh, false);
+
+  if (mat && prevSide !== undefined) mat.side = prevSide;
+
+  if (hits.length > 0) {
+    const thickness = hits[0].distance + 0.012;
+    return Math.max(0.028, Math.min(0.16, thickness * 0.5));
+  }
+  return 0.052;
+}
+
+/**
+ * Cylindrical wrap projection around a limb or torso axis (up to 360° seamless wrap).
+ * Ideal for sleeves, forearm bands, bracelets, calf/ankle wraps without planar stretching.
+ */
+export function createCylindricalDecalGeometry(
   targetMesh: THREE.Mesh,
   positionTuple: Vec3Tuple,
   normalTuple: Vec3Tuple,
@@ -126,6 +194,191 @@ export function createOptimizedDecalGeometry(
   rotationDeg: number,
   aspectRatio: number
 ): { geometry: THREE.BufferGeometry; frame: SurfaceFrame } {
+  targetMesh.updateMatrixWorld(true);
+
+  const frame = computeSurfaceFrame(positionTuple, normalTuple, rotationDeg);
+  const { width, height } = computeDecalDimensions(scale, aspectRatio);
+
+  const limbRadius = estimateLimbRadius(targetMesh, frame.position, frame.normal);
+  const axis = frame.up.clone().normalize();
+  const axisOrigin = frame.position.clone().addScaledVector(frame.normal, -limbRadius);
+  const fwd = frame.normal.clone().normalize();
+  const side = new THREE.Vector3().crossVectors(axis, fwd).normalize();
+
+  const sourceGeo = targetMesh.geometry;
+  const posAttr = sourceGeo.getAttribute('position');
+  const normAttr = sourceGeo.getAttribute('normal');
+  const indexAttr = sourceGeo.getIndex();
+  const normalMatrix = new THREE.Matrix3().getNormalMatrix(targetMesh.matrixWorld);
+
+  const maxHalfH = height * 0.62;
+  const maxRadial = limbRadius * 1.85;
+  const maxTheta = Math.min(Math.PI * 0.98, (width / (2 * limbRadius)) * 1.15);
+
+  const outPositions: number[] = [];
+  const outNormals: number[] = [];
+  const outUVs: number[] = [];
+
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const nA = new THREE.Vector3();
+  const nB = new THREE.Vector3();
+  const nC = new THREE.Vector3();
+  const rel = new THREE.Vector3();
+  const radial = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const faceN = new THREE.Vector3();
+
+  const triCount = indexAttr ? indexAttr.count / 3 : posAttr.count / 3;
+
+  const projectVertex = (v: THREE.Vector3) => {
+    rel.subVectors(v, axisOrigin);
+    const localY = rel.dot(axis);
+    const rx = rel.dot(side);
+    const rz = rel.dot(fwd);
+    const rDist = Math.hypot(rx, rz);
+    const theta = Math.atan2(rx, rz);
+    return { localY, rDist, theta };
+  };
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+    const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+    vA.fromBufferAttribute(posAttr, i0).applyMatrix4(targetMesh.matrixWorld);
+    vB.fromBufferAttribute(posAttr, i1).applyMatrix4(targetMesh.matrixWorld);
+    vC.fromBufferAttribute(posAttr, i2).applyMatrix4(targetMesh.matrixWorld);
+
+    const pA = projectVertex(vA);
+    const pB = projectVertex(vB);
+    const pC = projectVertex(vC);
+
+    if (
+      Math.min(pA.localY, pB.localY, pC.localY) > maxHalfH ||
+      Math.max(pA.localY, pB.localY, pC.localY) < -maxHalfH
+    ) {
+      continue;
+    }
+
+    if (
+      pA.rDist > maxRadial &&
+      pB.rDist > maxRadial &&
+      pC.rDist > maxRadial
+    ) {
+      continue;
+    }
+
+    // Prevent triangles from adjacent limbs/torso from getting wrapped into this cylinder
+    e1.subVectors(vB, vA);
+    e2.subVectors(vC, vA);
+    faceN.crossVectors(e1, e2);
+    if (faceN.lengthSq() < 1e-12) continue;
+    faceN.normalize();
+
+    const avgY = (pA.localY + pB.localY + pC.localY) / 3;
+    radial
+      .copy(vA)
+      .add(vB)
+      .add(vC)
+      .multiplyScalar(1 / 3)
+      .sub(axisOrigin)
+      .addScaledVector(axis, -avgY);
+    if (radial.lengthSq() > 1e-8) {
+      radial.normalize();
+      if (faceN.dot(radial) < 0.12) continue;
+    }
+
+    let tA = pA.theta;
+    let tB = pB.theta;
+    let tC = pC.theta;
+
+    // Handle angle wrap discontinuity at +/- PI
+    const minT = Math.min(tA, tB, tC);
+    const maxT = Math.max(tA, tB, tC);
+    if (maxT - minT > Math.PI) {
+      if (tA < 0) tA += Math.PI * 2;
+      if (tB < 0) tB += Math.PI * 2;
+      if (tC < 0) tC += Math.PI * 2;
+    }
+
+    if (
+      Math.abs(tA) > maxTheta &&
+      Math.abs(tB) > maxTheta &&
+      Math.abs(tC) > maxTheta &&
+      Math.sign(tA) === Math.sign(tB) &&
+      Math.sign(tB) === Math.sign(tC)
+    ) {
+      continue;
+    }
+
+    if (normAttr) {
+      nA.fromBufferAttribute(normAttr, i0).applyMatrix3(normalMatrix).normalize();
+      nB.fromBufferAttribute(normAttr, i1).applyMatrix3(normalMatrix).normalize();
+      nC.fromBufferAttribute(normAttr, i2).applyMatrix3(normalMatrix).normalize();
+    } else {
+      nA.copy(faceN);
+      nB.copy(faceN);
+      nC.copy(faceN);
+    }
+
+    const arcToU = (theta: number) => 0.5 + (theta * limbRadius) / width;
+    const yToV = (ly: number) => 0.5 + ly / height;
+
+    const clipped = clipTriangleToUnitUV([
+      { pos: vA.clone(), norm: nA.clone(), u: arcToU(tA), v: yToV(pA.localY) },
+      { pos: vB.clone(), norm: nB.clone(), u: arcToU(tB), v: yToV(pB.localY) },
+      { pos: vC.clone(), norm: nC.clone(), u: arcToU(tC), v: yToV(pC.localY) },
+    ]);
+
+    if (clipped.length < 3) continue;
+
+    for (let k = 1; k < clipped.length - 1; k++) {
+      const verts = [clipped[0], clipped[k], clipped[k + 1]];
+      for (const cv of verts) {
+        outPositions.push(
+          cv.pos.x + cv.norm.x * 0.0012,
+          cv.pos.y + cv.norm.y * 0.0012,
+          cv.pos.z + cv.norm.z * 0.0012
+        );
+        outNormals.push(cv.norm.x, cv.norm.y, cv.norm.z);
+        outUVs.push(cv.u, cv.v);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  if (outPositions.length > 0) {
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(outPositions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(outNormals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(outUVs, 2));
+  }
+
+  return { geometry, frame };
+}
+
+export function createOptimizedDecalGeometry(
+  targetMesh: THREE.Mesh,
+  positionTuple: Vec3Tuple,
+  normalTuple: Vec3Tuple,
+  scale: number,
+  rotationDeg: number,
+  aspectRatio: number,
+  projectionMode: ProjectionMode = 'planar'
+): { geometry: THREE.BufferGeometry; frame: SurfaceFrame } {
+  if (projectionMode === 'cylindrical') {
+    return createCylindricalDecalGeometry(
+      targetMesh,
+      positionTuple,
+      normalTuple,
+      scale,
+      rotationDeg,
+      aspectRatio
+    );
+  }
+
   targetMesh.updateMatrixWorld(true);
 
   const frame = computeSurfaceFrame(positionTuple, normalTuple, rotationDeg);
@@ -169,13 +422,11 @@ export function createOptimizedDecalGeometry(
     vB.fromBufferAttribute(posAttr, i1);
     vC.fromBufferAttribute(posAttr, i2);
 
-    // Quick bounding-sphere rejection in local space
     const cx = (vA.x + vB.x + vC.x) / 3 - localCenter.x;
     const cy = (vA.y + vB.y + vC.y) / 3 - localCenter.y;
     const cz = (vA.z + vB.z + vC.z) / 3 - localCenter.z;
     if (cx * cx + cy * cy + cz * cz > radiusSq * 1.35) continue;
 
-    // Cull back-facing and steep grazing triangles to prevent bleed-through & UV stretch
     e1.subVectors(vB, vA);
     e2.subVectors(vC, vA);
     faceNormal.crossVectors(e1, e2);
@@ -304,16 +555,10 @@ function polygonsOverlap2D(
   return true;
 }
 
-/**
- * Tests whether two 3D surface tattoos overlap using normal-agreement gating
- * (prevents false positives across front/back of torso or thin limbs) and
- * 2D Oriented Bounding Box (SAT) projection onto their shared tangent plane.
- */
 export function checkDecalsOverlap(a: CandidateDecal, b: CandidateDecal): boolean {
   const frameA = computeSurfaceFrame(a.position, a.normal, a.rotation);
   const frameB = computeSurfaceFrame(b.position, b.normal, b.rotation);
 
-  // Opposite faces of body/limbs do not overlap
   if (frameA.normal.dot(frameB.normal) < 0.2) {
     return false;
   }
@@ -329,21 +574,19 @@ export function checkDecalsOverlap(a: CandidateDecal, b: CandidateDecal): boolea
     return false;
   }
 
-  // Reject tattoos on separated surfaces along the normal (e.g., arm vs ribcage)
   const normalSeparation = Math.abs(delta.dot(frameA.normal));
   const maxCurvatureDrop = Math.max(0.08, Math.min(0.18, maxReach * 0.45));
   if (normalSeparation > maxCurvatureDrop) {
     return false;
   }
 
-  // Slightly inset OBB (88%) to approximate real ink silhouette inside bounding square
   const inset = 0.88;
   const polyA = getObbCornersIn2D(
     frameA.position,
     frameA.right,
     frameA.up,
-    (dimA.width * 0.5) * inset,
-    (dimA.height * 0.5) * inset,
+    dimA.width * 0.5 * inset,
+    dimA.height * 0.5 * inset,
     frameA.position,
     frameA.right,
     frameA.up
@@ -352,8 +595,8 @@ export function checkDecalsOverlap(a: CandidateDecal, b: CandidateDecal): boolea
     frameB.position,
     frameB.right,
     frameB.up,
-    (dimB.width * 0.5) * inset,
-    (dimB.height * 0.5) * inset,
+    dimB.width * 0.5 * inset,
+    dimB.height * 0.5 * inset,
     frameA.position,
     frameA.right,
     frameA.up
@@ -411,4 +654,49 @@ export function computeOverlapMap(tattoos: TattooLayer[]): Record<string, Overla
   }
 
   return result;
+}
+
+/**
+ * Finds the top-most placed, visible tattoo intersecting a 3D surface point & normal,
+ * enabling direct click-and-drag repositioning of tattoos already on the body.
+ */
+export function findTattooAtSurfacePoint(
+  worldPoint: THREE.Vector3,
+  worldNormal: THREE.Vector3,
+  tattoos: TattooLayer[]
+): TattooLayer | null {
+  const delta = new THREE.Vector3();
+  const perp = new THREE.Vector3();
+
+  for (let i = tattoos.length - 1; i >= 0; i--) {
+    const tattoo = tattoos[i];
+    if (!tattoo.placed || !tattoo.visible) continue;
+
+    const frame = computeSurfaceFrame(tattoo.position, tattoo.normal, tattoo.rotation);
+    const dims = computeDecalDimensions(tattoo.scale, tattoo.aspectRatio);
+    delta.subVectors(worldPoint, frame.position);
+
+    if (tattoo.projectionMode === 'cylindrical') {
+      const axial = delta.dot(frame.up);
+      if (Math.abs(axial) > dims.height * 0.56) continue;
+      perp.copy(delta).addScaledVector(frame.up, -axial);
+      if (perp.length() <= Math.max(0.14, dims.width * 0.52)) {
+        return tattoo;
+      }
+      continue;
+    }
+
+    if (frame.normal.dot(worldNormal) < 0.25) continue;
+
+    const normalOffset = Math.abs(delta.dot(frame.normal));
+    if (normalOffset > Math.max(0.10, dims.depth * 0.85)) continue;
+
+    const u = delta.dot(frame.right);
+    const v = delta.dot(frame.up);
+    if (Math.abs(u) <= dims.width * 0.52 && Math.abs(v) <= dims.height * 0.52) {
+      return tattoo;
+    }
+  }
+
+  return null;
 }

@@ -1,8 +1,129 @@
 import * as THREE from 'three';
+import {
+  DEFAULT_BODY_PARTS,
+  type BodyPartDimensions,
+  type BodyType,
+} from '../store/useTattooStore';
+
+export interface HumanoidShapeParams {
+  bodyType?: BodyType;
+  build?: number;
+  parts?: Partial<BodyPartDimensions>;
+}
+
+interface MorphProfile {
+  headScale: number;
+  neckScale: number;
+  shoulderWidth: number;
+  deltoidScale: number;
+  chestX: number;
+  chestZ: number;
+  pecSize: number;
+  pecZ: number;
+  waistX: number;
+  waistZ: number;
+  hipX: number;
+  gluteZ: number;
+  upperArmScale: number;
+  forearmScale: number;
+  thighScale: number;
+  calfScale: number;
+}
+
+function getMorphProfile(
+  bodyType: BodyType,
+  build: number,
+  partOverrides?: Partial<BodyPartDimensions>
+): MorphProfile {
+  const b = Math.max(0, Math.min(1, build));
+  const bulk = 0.87 + b * 0.26;
+  const p: BodyPartDimensions = { ...DEFAULT_BODY_PARTS, ...(partOverrides ?? {}) };
+
+  const base =
+    bodyType === 'masculine'
+      ? {
+          headScale: 1.02,
+          neckScale: 1.09,
+          shoulderWidth: 1.08,
+          deltoidScale: 1.08,
+          chestX: 1.09,
+          chestZ: 1.05,
+          pecSize: 1.06,
+          pecZ: 0.044,
+          waistX: 1.02,
+          waistZ: 1.0,
+          hipX: 0.93,
+          gluteZ: 0.96,
+          upperArmScale: 1.09,
+          forearmScale: 1.06,
+          thighScale: 1.04,
+          calfScale: 1.04,
+        }
+      : bodyType === 'feminine'
+        ? {
+            headScale: 0.96,
+            neckScale: 0.88,
+            shoulderWidth: 0.91,
+            deltoidScale: 0.88,
+            chestX: 0.91,
+            chestZ: 0.98,
+            pecSize: 1.08,
+            pecZ: 0.056,
+            waistX: 0.83,
+            waistZ: 0.88,
+            hipX: 1.09,
+            gluteZ: 1.12,
+            upperArmScale: 0.88,
+            forearmScale: 0.88,
+            thighScale: 1.02,
+            calfScale: 0.92,
+          }
+        : {
+            headScale: 1.0,
+            neckScale: 0.99,
+            shoulderWidth: 1.0,
+            deltoidScale: 0.98,
+            chestX: 1.0,
+            chestZ: 1.0,
+            pecSize: 1.0,
+            pecZ: 0.041,
+            waistX: 0.94,
+            waistZ: 0.94,
+            hipX: 1.0,
+            gluteZ: 1.0,
+            upperArmScale: 0.98,
+            forearmScale: 0.98,
+            thighScale: 0.99,
+            calfScale: 0.98,
+          };
+
+  return {
+    headScale: base.headScale * (0.94 + (p.headNeck - 1) * 0.6 + 0.06),
+    neckScale: base.neckScale * (0.94 + b * 0.12) * p.headNeck,
+    shoulderWidth: base.shoulderWidth * (0.95 + b * 0.1) * p.shoulders,
+    deltoidScale: base.deltoidScale * bulk * (0.5 + 0.5 * p.shoulders),
+    chestX: base.chestX * bulk * p.chest,
+    chestZ: base.chestZ * bulk * (0.35 + 0.65 * p.chest),
+    pecSize: base.pecSize * bulk * p.chest,
+    pecZ: base.pecZ * (0.5 + 0.5 * p.chest),
+    waistX: base.waistX * bulk * p.waist,
+    waistZ: base.waistZ * bulk * p.waist,
+    hipX: base.hipX * (0.94 + b * 0.12) * p.hips,
+    gluteZ: base.gluteZ * bulk * p.hips,
+    upperArmScale: base.upperArmScale * bulk * p.upperArms,
+    forearmScale: base.forearmScale * bulk * p.forearms,
+    thighScale: base.thighScale * bulk * p.thighs,
+    calfScale: base.calfScale * bulk * p.calves,
+  };
+}
 
 function smin(a: number, b: number, k: number): number {
   const h = Math.max(k - Math.abs(a - b), 0) / k;
   return Math.min(a, b) - h * h * k * 0.25;
+}
+
+function smax(a: number, b: number, k: number): number {
+  return -smin(-a, -b, k);
 }
 
 function sdEllipsoid(
@@ -64,138 +185,356 @@ function sdTaperedCapsule(
   return Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
 }
 
-function evaluateHumanoidSDF(x: number, y: number, z: number): number {
+function evaluateHumanoidSDF(x: number, y: number, z: number, m: MorphProfile): number {
   const ax = Math.abs(x);
 
-  // Head & Jaw
-  let head = sdEllipsoid(x, y, z, 0, 0.78, -0.006, 0.078, 0.098, 0.092);
-  const jaw = sdTaperedCapsule(x, y, z, 0, 0.745, 0.012, 0, 0.678, 0.022, 0.056, 0.036);
-  head = smin(head, jaw, 0.028);
+  // Sculpted Head: cranium, cheekbones/face, chin/jaw, subtle nose bridge & ears
+  const hs = m.headScale;
+  let head = sdEllipsoid(x, y, z, 0, 0.785, -0.008, 0.075 * hs, 0.094 * hs, 0.090 * hs);
+  const face = sdEllipsoid(x, y, z, 0, 0.742, 0.022, 0.064 * hs, 0.068 * hs, 0.064 * hs);
+  head = smin(head, face, 0.024);
+  const jaw = sdTaperedCapsule(
+    x,
+    y,
+    z,
+    0,
+    0.728,
+    0.016,
+    0,
+    0.674,
+    0.036,
+    0.050 * hs,
+    0.028 * hs
+  );
+  head = smin(head, jaw, 0.022);
+  const nose = sdTaperedCapsule(x, y, z, 0, 0.758, 0.074 * hs, 0, 0.728, 0.088 * hs, 0.010, 0.012);
+  head = smin(head, nose, 0.014);
+  const ear = sdEllipsoid(ax, y, z, 0.074 * hs, 0.752, -0.004, 0.011, 0.024, 0.015);
+  head = smin(head, ear, 0.010);
 
-  // Neck & Trapezius
-  const neck = sdTaperedCapsule(x, y, z, 0, 0.560, -0.008, 0, 0.695, 0.002, 0.056, 0.049);
-  let d = smin(head, neck, 0.025);
+  // Neck, Sternocleidomastoid & Trapezius
+  const neck = sdTaperedCapsule(
+    x,
+    y,
+    z,
+    0,
+    0.556,
+    -0.010,
+    0,
+    0.692,
+    0.002,
+    0.054 * m.neckScale,
+    0.046 * m.neckScale
+  );
+  let d = smin(head, neck, 0.022);
 
-  const traps = sdTaperedCapsule(ax, y, z, 0.025, 0.585, -0.015, 0.168, 0.502, -0.011, 0.047, 0.043);
-  d = smin(d, traps, 0.044);
+  const shoulderX = Math.max(0.155, 0.192 * m.shoulderWidth);
+  const traps = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    0.026,
+    0.585,
+    -0.016,
+    shoulderX * 0.88,
+    0.500,
+    -0.012,
+    0.044 * m.neckScale,
+    0.040 * m.deltoidScale
+  );
+  d = smin(d, traps, 0.040);
 
-  // Torso: chest, pectorals, upper back, waist, abdomen, pelvis, glutes
-  let torso = sdEllipsoid(x, y, z, 0, 0.415, 0.002, 0.158, 0.155, 0.104);
-  const pecs = sdEllipsoid(ax, y, z, 0.072, 0.422, 0.040, 0.080, 0.068, 0.072);
-  torso = smin(torso, pecs, 0.040);
+  // Clavicle subtle ridge
+  const clavicle = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    0.022,
+    0.525,
+    0.068 * m.chestZ,
+    shoulderX * 0.86,
+    0.510,
+    0.026,
+    0.016,
+    0.018
+  );
+  d = smin(d, clavicle, 0.022);
 
-  const upperBack = sdEllipsoid(ax, y, z, 0.068, 0.435, -0.036, 0.080, 0.098, 0.066);
-  torso = smin(torso, upperBack, 0.044);
+  // Torso: ribcage, pectorals, lats/scapulae, abdomen, obliques, pelvis, glutes
+  let torso = sdEllipsoid(x, y, z, 0, 0.415, 0.000, 0.152 * m.chestX, 0.154, 0.100 * m.chestZ);
 
-  const waist = sdEllipsoid(x, y, z, 0, 0.228, 0.004, 0.132, 0.165, 0.092);
-  torso = smin(torso, waist, 0.068);
+  const pecs = sdEllipsoid(
+    ax,
+    y,
+    z,
+    0.068 * m.chestX,
+    0.422,
+    m.pecZ,
+    0.076 * m.pecSize,
+    0.062 * m.pecSize,
+    0.068 * m.pecSize
+  );
+  torso = smin(torso, pecs, 0.036);
 
-  const pelvis = sdEllipsoid(x, y, z, 0, 0.058, -0.002, 0.148, 0.122, 0.098);
-  torso = smin(torso, pelvis, 0.064);
+  const lats = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    0.092 * m.chestX,
+    0.455,
+    -0.034 * m.chestZ,
+    0.076 * m.waistX,
+    0.295,
+    -0.036 * m.waistZ,
+    0.066 * m.chestX,
+    0.052 * m.waistX
+  );
+  torso = smin(torso, lats, 0.046);
 
-  const glutes = sdEllipsoid(ax, y, z, 0.068, 0.024, -0.044, 0.082, 0.088, 0.076);
-  torso = smin(torso, glutes, 0.046);
+  const abdomen = sdEllipsoid(x, y, z, 0, 0.245, 0.008, 0.128 * m.waistX, 0.165, 0.090 * m.waistZ);
+  torso = smin(torso, abdomen, 0.072);
 
-  d = smin(d, torso, 0.042);
+  // Smooth iliac / oblique transition so waist flows naturally into hips without a hard shelf
+  const obliques = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    0.094 * m.waistX,
+    0.26,
+    0.002,
+    0.104 * m.hipX,
+    0.075,
+    -0.002,
+    0.056 * m.waistX,
+    0.070 * m.hipX
+  );
+  torso = smin(torso, obliques, 0.052);
 
-  // Arms (continuous shoulder -> upper arm -> elbow -> forearm -> wrist -> hand)
-  const deltoid = sdEllipsoid(ax, y, z, 0.194, 0.478, -0.006, 0.064, 0.068, 0.062);
+  const pelvis = sdEllipsoid(x, y, z, 0, 0.052, -0.002, 0.138 * m.hipX, 0.118, 0.094 * m.gluteZ);
+  torso = smin(torso, pelvis, 0.068);
+
+  const glutes = sdEllipsoid(
+    ax,
+    y,
+    z,
+    0.064 * m.hipX,
+    0.018,
+    -0.042 * m.gluteZ,
+    0.076 * m.hipX,
+    0.088,
+    0.072 * m.gluteZ
+  );
+  torso = smin(torso, glutes, 0.048);
+
+  // Subtle dorsal spine groove on back (smooth subtraction)
+  const spineGroove = sdTaperedCapsule(
+    x,
+    y,
+    z,
+    0,
+    0.49,
+    -0.116 * m.chestZ,
+    0,
+    0.10,
+    -0.102 * m.waistZ,
+    0.024,
+    0.022
+  );
+  torso = smax(torso, -spineGroove, 0.018);
+
+  d = smin(d, torso, 0.040);
+
+  // Arms: deltoid -> bicep/tricep -> elbow -> sculpted forearm -> wrist -> hand + thumb
+  const elbowX = shoulderX + 0.082;
+  const wristX = elbowX + 0.058;
+
+  const deltoid = sdEllipsoid(
+    ax,
+    y,
+    z,
+    shoulderX,
+    0.478,
+    -0.006,
+    0.062 * m.deltoidScale,
+    0.068 * m.deltoidScale,
+    0.058 * m.deltoidScale
+  );
   const upperArm = sdTaperedCapsule(
     ax,
     y,
     z,
-    0.202,
-    0.470,
+    shoulderX + 0.008,
+    0.468,
     -0.006,
-    0.278,
-    0.212,
+    elbowX,
+    0.214,
     -0.014,
-    0.052,
-    0.040
+    0.051 * m.upperArmScale,
+    0.039 * m.upperArmScale
   );
-  const forearm = sdTaperedCapsule(
+  const bicepPeak = sdEllipsoid(
     ax,
     y,
     z,
-    0.278,
-    0.212,
-    -0.014,
-    0.335,
-    -0.038,
-    0.018,
-    0.042,
-    0.027
+    shoulderX + 0.044,
+    0.345,
+    0.008,
+    0.040 * m.upperArmScale,
+    0.078,
+    0.042 * m.upperArmScale
   );
-  const hand = sdEllipsoid(ax, y, z, 0.348, -0.108, 0.028, 0.020, 0.074, 0.036);
+  const upperForearm = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    elbowX,
+    0.214,
+    -0.014,
+    elbowX + 0.024,
+    0.118,
+    0.002,
+    0.041 * m.forearmScale,
+    0.042 * m.forearmScale
+  );
+  const lowerForearm = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    elbowX + 0.022,
+    0.122,
+    0.000,
+    wristX,
+    -0.036,
+    0.018,
+    0.041 * m.forearmScale,
+    0.026 * m.forearmScale
+  );
+  const palm = sdEllipsoid(ax, y, z, wristX + 0.012, -0.098, 0.024, 0.017, 0.056, 0.035);
+  const fingers = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    wristX + 0.013,
+    -0.130,
+    0.026,
+    wristX + 0.014,
+    -0.186,
+    0.028,
+    0.022,
+    0.014
+  );
+  const thumb = sdTaperedCapsule(
+    ax,
+    y,
+    z,
+    wristX + 0.004,
+    -0.076,
+    0.048,
+    wristX - 0.004,
+    -0.122,
+    0.068,
+    0.013,
+    0.009
+  );
 
   let arm = smin(deltoid, upperArm, 0.028);
-  arm = smin(arm, forearm, 0.022);
+  arm = smin(arm, bicepPeak, 0.028);
+  arm = smin(arm, upperForearm, 0.024);
+  arm = smin(arm, lowerForearm, 0.022);
+  let hand = smin(palm, fingers, 0.016);
+  hand = smin(hand, thumb, 0.012);
   arm = smin(arm, hand, 0.018);
-  d = smin(d, arm, 0.036);
 
-  // Legs (continuous hip -> thigh -> knee -> calf -> ankle -> foot)
+  d = smin(d, arm, 0.034);
+
+  // Legs: smooth hip -> thigh -> refined knee -> sculpted calf -> clean ankle -> foot
+  const hipJointX = Math.max(0.082, 0.088 * m.hipX);
+  const kneeX = Math.max(0.096, hipJointX + 0.010);
+  const ankleX = kneeX + 0.004;
+
   const thigh = sdTaperedCapsule(
     ax,
     y,
     z,
-    0.092,
-    0.025,
+    hipJointX,
+    0.032,
     0.002,
-    0.110,
-    -0.415,
+    kneeX,
+    -0.410,
     0.004,
-    0.082,
-    0.054
+    0.080 * m.thighScale,
+    0.052 * m.thighScale
   );
-  const knee = sdEllipsoid(ax, y, z, 0.110, -0.418, 0.010, 0.048, 0.054, 0.048);
+  const quad = sdEllipsoid(
+    ax,
+    y,
+    z,
+    (hipJointX + kneeX) * 0.5,
+    -0.20,
+    0.018,
+    0.060 * m.thighScale,
+    0.165,
+    0.056 * m.thighScale
+  );
+  const knee = sdEllipsoid(
+    ax,
+    y,
+    z,
+    kneeX,
+    -0.418,
+    0.010,
+    0.042 * (0.55 + 0.45 * m.thighScale),
+    0.048,
+    0.043 * (0.55 + 0.45 * m.thighScale)
+  );
   const upperCalf = sdTaperedCapsule(
     ax,
     y,
     z,
-    0.110,
-    -0.425,
-    0.000,
-    0.115,
-    -0.585,
+    kneeX,
+    -0.422,
+    -0.002,
+    ankleX,
+    -0.575,
     -0.010,
-    0.050,
-    0.053
+    0.045 * m.calfScale,
+    0.050 * m.calfScale
   );
   const lowerCalf = sdTaperedCapsule(
     ax,
     y,
     z,
-    0.115,
-    -0.575,
+    ankleX,
+    -0.565,
     -0.008,
-    0.116,
-    -0.830,
+    ankleX,
+    -0.832,
     -0.004,
-    0.051,
-    0.033
+    0.049 * m.calfScale,
+    0.031 * (0.65 + 0.35 * m.calfScale)
   );
   const foot = sdTaperedCapsule(
     ax,
     y,
     z,
-    0.116,
+    ankleX,
     -0.852,
-    -0.014,
-    0.122,
+    -0.016,
+    ankleX + 0.006,
     -0.856,
-    0.112,
-    0.035,
-    0.026
+    0.114,
+    0.034,
+    0.025
   );
 
-  let leg = smin(thigh, knee, 0.032);
-  leg = smin(leg, upperCalf, 0.032);
-  leg = smin(leg, lowerCalf, 0.036);
-  leg = smin(leg, foot, 0.022);
+  let leg = smin(thigh, quad, 0.042);
+  leg = smin(leg, knee, 0.038);
+  leg = smin(leg, upperCalf, 0.040);
+  leg = smin(leg, lowerCalf, 0.042);
+  leg = smin(leg, foot, 0.024);
 
-  d = smin(d, leg, 0.038);
+  d = smin(d, leg, 0.048);
 
-  // Flatten sole slightly so mannequin stands cleanly on studio floor
   const floorPlane = -(y + 0.882);
   d = Math.max(d, floorPlane);
 
@@ -206,19 +545,19 @@ function evaluateGradient(
   x: number,
   y: number,
   z: number,
+  m: MorphProfile,
   out: [number, number, number]
 ): void {
-  const e = 0.0025;
-  const gx = evaluateHumanoidSDF(x + e, y, z) - evaluateHumanoidSDF(x - e, y, z);
-  const gy = evaluateHumanoidSDF(x, y + e, z) - evaluateHumanoidSDF(x, y - e, z);
-  const gz = evaluateHumanoidSDF(x, y, z + e) - evaluateHumanoidSDF(x, y, z - e);
+  const e = 0.0022;
+  const gx = evaluateHumanoidSDF(x + e, y, z, m) - evaluateHumanoidSDF(x - e, y, z, m);
+  const gy = evaluateHumanoidSDF(x, y + e, z, m) - evaluateHumanoidSDF(x, y - e, z, m);
+  const gz = evaluateHumanoidSDF(x, y, z + e, m) - evaluateHumanoidSDF(x, y, z - e, m);
   const len = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
   out[0] = gx / len;
   out[1] = gy / len;
   out[2] = gz / len;
 }
 
-// 12 edges of a unit cube indexed by corner bits (c = dx + 2*dy + 4*dz)
 const CUBE_EDGES: ReadonlyArray<[number, number]> = [
   [0, 1],
   [2, 3],
@@ -245,15 +584,25 @@ const CORNER_OFFSETS: ReadonlyArray<[number, number, number]> = [
   [1, 1, 1],
 ];
 
-export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
-  const minX = -0.44;
-  const maxX = 0.44;
-  const minY = -0.90;
-  const maxY = 0.90;
-  const minZ = -0.18;
-  const maxZ = 0.20;
+export function createProceduralHumanoidGeometry(
+  params: HumanoidShapeParams = {}
+): THREE.BufferGeometry {
+  const morph = getMorphProfile(
+    params.bodyType ?? 'neutral',
+    params.build ?? 0.5,
+    params.parts
+  );
 
-  const step = 0.0175;
+  // Dynamic X/Z bounds so wide shoulders/chests never clip at grid walls
+  const maxWidth = Math.max(0.50, 0.24 * morph.shoulderWidth + 0.26);
+  const minX = -maxWidth;
+  const maxX = maxWidth;
+  const minY = -0.90;
+  const maxY = 0.91;
+  const minZ = -0.22;
+  const maxZ = 0.24;
+
+  const step = 0.0155;
   const nx = Math.ceil((maxX - minX) / step) + 1;
   const ny = Math.ceil((maxY - minY) / step) + 1;
   const nz = Math.ceil((maxZ - minZ) / step) + 1;
@@ -270,7 +619,7 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
       const yzOff = zOff + iy * strideY;
       for (let ix = 0; ix < nx; ix++) {
         const wx = minX + ix * step;
-        field[yzOff + ix] = evaluateHumanoidSDF(wx, wy, wz);
+        field[yzOff + ix] = evaluateHumanoidSDF(wx, wy, wz, morph);
       }
     }
   }
@@ -351,11 +700,10 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
         let py = wy + (sumY / crossings) * step;
         let pz = wz + (sumZ / crossings) * step;
 
-        // Project vertex cleanly onto the exact SDF zero-level surface
         for (let iter = 0; iter < 2; iter++) {
-          const sdfVal = evaluateHumanoidSDF(px, py, pz);
+          const sdfVal = evaluateHumanoidSDF(px, py, pz, morph);
           if (Math.abs(sdfVal) < 1e-4) break;
-          evaluateGradient(px, py, pz, grad);
+          evaluateGradient(px, py, pz, morph, grad);
           px -= sdfVal * grad[0];
           py -= sdfVal * grad[1];
           pz -= sdfVal * grad[2];
@@ -383,12 +731,9 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
     for (let iy = 1; iy < cellY; iy++) {
       for (let ix = 1; ix < cellX; ix++) {
         const gIdx = iz * strideZ + iy * strideY + ix;
-        const v0 = field[gIdx];
-        const v0Neg = v0 < 0;
+        const v0Neg = field[gIdx] < 0;
 
-        // X-aligned edge from (ix, iy, iz) to (ix + 1, iy, iz)
-        const vxNeg = field[gIdx + 1] < 0;
-        if (v0Neg !== vxNeg) {
+        if (v0Neg !== (field[gIdx + 1] < 0)) {
           const c00 = cellToVert[(iz - 1) * cellStrideZ + (iy - 1) * cellStrideY + ix];
           const c10 = cellToVert[(iz - 1) * cellStrideZ + iy * cellStrideY + ix];
           const c11 = cellToVert[iz * cellStrideZ + iy * cellStrideY + ix];
@@ -396,9 +741,7 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
           emitQuad(c00, c10, c11, c01, !v0Neg);
         }
 
-        // Y-aligned edge from (ix, iy, iz) to (ix, iy + 1, iz)
-        const vyNeg = field[gIdx + strideY] < 0;
-        if (v0Neg !== vyNeg) {
+        if (v0Neg !== (field[gIdx + strideY] < 0)) {
           const c00 = cellToVert[(iz - 1) * cellStrideZ + iy * cellStrideY + (ix - 1)];
           const c10 = cellToVert[iz * cellStrideZ + iy * cellStrideY + (ix - 1)];
           const c11 = cellToVert[iz * cellStrideZ + iy * cellStrideY + ix];
@@ -406,9 +749,7 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
           emitQuad(c00, c10, c11, c01, !v0Neg);
         }
 
-        // Z-aligned edge from (ix, iy, iz) to (ix, iy, iz + 1)
-        const vzNeg = field[gIdx + strideZ] < 0;
-        if (v0Neg !== vzNeg) {
+        if (v0Neg !== (field[gIdx + strideZ] < 0)) {
           const c00 = cellToVert[iz * cellStrideZ + (iy - 1) * cellStrideY + (ix - 1)];
           const c10 = cellToVert[iz * cellStrideZ + (iy - 1) * cellStrideY + ix];
           const c11 = cellToVert[iz * cellStrideZ + iy * cellStrideY + ix];
@@ -419,52 +760,56 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // Light vertex relaxation followed by exact SDF re-projection for uniform triangles
   const vertCount = verts.length / 3;
   const positions = new Float32Array(verts);
   const accum = new Float32Array(verts.length);
   const counts = new Uint16Array(vertCount);
 
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i];
-    const b = indices[i + 1];
-    const c = indices[i + 2];
+  // Two passes of tangential relaxation + exact SDF re-projection for ultra-smooth mesh
+  for (let pass = 0; pass < 2; pass++) {
+    accum.fill(0);
+    counts.fill(0);
 
-    const addEdge = (u: number, v: number) => {
-      accum[u * 3] += positions[v * 3];
-      accum[u * 3 + 1] += positions[v * 3 + 1];
-      accum[u * 3 + 2] += positions[v * 3 + 2];
-      counts[u]++;
-    };
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i];
+      const b = indices[i + 1];
+      const c = indices[i + 2];
 
-    addEdge(a, b);
-    addEdge(b, a);
-    addEdge(b, c);
-    addEdge(c, b);
-    addEdge(c, a);
-    addEdge(a, c);
+      const addEdge = (u: number, v: number) => {
+        accum[u * 3] += positions[v * 3];
+        accum[u * 3 + 1] += positions[v * 3 + 1];
+        accum[u * 3 + 2] += positions[v * 3 + 2];
+        counts[u]++;
+      };
+
+      addEdge(a, b);
+      addEdge(b, a);
+      addEdge(b, c);
+      addEdge(c, b);
+      addEdge(c, a);
+      addEdge(a, c);
+    }
+
+    for (let i = 0; i < vertCount; i++) {
+      const c = counts[i];
+      if (c === 0) continue;
+      const i3 = i * 3;
+      let px = positions[i3] * 0.65 + (accum[i3] / c) * 0.35;
+      let py = positions[i3 + 1] * 0.65 + (accum[i3 + 1] / c) * 0.35;
+      let pz = positions[i3 + 2] * 0.65 + (accum[i3 + 2] / c) * 0.35;
+
+      const sdfVal = evaluateHumanoidSDF(px, py, pz, morph);
+      evaluateGradient(px, py, pz, morph, grad);
+      px -= sdfVal * grad[0];
+      py -= sdfVal * grad[1];
+      pz -= sdfVal * grad[2];
+
+      positions[i3] = px;
+      positions[i3 + 1] = py;
+      positions[i3 + 2] = pz;
+    }
   }
 
-  for (let i = 0; i < vertCount; i++) {
-    const c = counts[i];
-    if (c === 0) continue;
-    const i3 = i * 3;
-    let px = positions[i3] * 0.65 + (accum[i3] / c) * 0.35;
-    let py = positions[i3 + 1] * 0.65 + (accum[i3 + 1] / c) * 0.35;
-    let pz = positions[i3 + 2] * 0.65 + (accum[i3 + 2] / c) * 0.35;
-
-    const sdfVal = evaluateHumanoidSDF(px, py, pz);
-    evaluateGradient(px, py, pz, grad);
-    px -= sdfVal * grad[0];
-    py -= sdfVal * grad[1];
-    pz -= sdfVal * grad[2];
-
-    positions[i3] = px;
-    positions[i3 + 1] = py;
-    positions[i3 + 2] = pz;
-  }
-
-  // Analytical SDF normals and cylindrical UVs
   const normals = new Float32Array(verts.length);
   const uvs = new Float32Array(vertCount * 2);
 
@@ -474,7 +819,7 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
     const py = positions[i3 + 1];
     const pz = positions[i3 + 2];
 
-    evaluateGradient(px, py, pz, grad);
+    evaluateGradient(px, py, pz, morph, grad);
     normals[i3] = grad[0];
     normals[i3 + 1] = grad[1];
     normals[i3 + 2] = grad[2];
@@ -483,7 +828,6 @@ export function createProceduralHumanoidGeometry(): THREE.BufferGeometry {
     uvs[i * 2 + 1] = (py - minY) / (maxY - minY);
   }
 
-  // Verify triangle winding against outward SDF normals (ensure every face points outward)
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i] * 3;
     const b = indices[i + 1] * 3;
